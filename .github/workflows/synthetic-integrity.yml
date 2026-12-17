@@ -1,0 +1,48 @@
+name: Synthetic handoff integrity (bounded)
+on:
+  workflow_dispatch:
+    inputs:
+      payload:
+        description: "Approved public/synthetic compact JSON, base64 (max 4096 chars)"
+        required: true
+        type: string
+      sha256:
+        description: "SHA-256 fingerprint of exact decoded bytes"
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: elysium-synthetic-handoff-manual
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    env:
+      SYNTHETIC_PACKET: ${{ inputs.payload }}
+      SYNTHETIC_DIGEST: ${{ inputs.sha256 }}
+    steps:
+      - name: Validate the synthetic invariant packet
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import base64,hashlib,hmac,json,os,re
+          payload=os.environ.get("SYNTHETIC_PACKET","")
+          want=os.environ.get("SYNTHETIC_DIGEST","")
+          assert 1 <= len(payload) <= 4096 and re.fullmatch(r"[a-f0-9]{64}",want), "INPUT_LIMIT"
+          raw=base64.b64decode(payload,validate=True)
+          assert hmac.compare_digest(hashlib.sha256(raw).hexdigest(),want), "DIGEST"
+          def pairs(items):
+              d={}
+              for k,v in items:
+                  if k in d: raise ValueError("DUPLICATE_KEY")
+                  d[k]=v
+              return d
+          obj=json.loads(raw,object_pairs_hook=pairs)
+          assert set(obj)=={"classification","production","generation","accepted","rejected"}, "SCHEMA"
+          assert obj["classification"]=="SYNTHETIC" and obj["production"]=="HOLD", "SCOPE"
+          assert re.fullmatch(r"[a-f0-9]{12}",obj["generation"]), "GENERATION"
+          a,r=obj["accepted"],obj["rejected"]
+          assert type(a) is int and type(r) is int and 0<a<=500 and 0<=r<=500 and a+r<=500, "COUNTS"
+          print("Validated one synthetic packet; payload not logged.")
+          PY
